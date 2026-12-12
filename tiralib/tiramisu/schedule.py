@@ -37,6 +37,9 @@ class Schedule:
         else:
             self.tree = None
         self.legality: bool | None = None
+        # Why the schedule (or its prefix) was found illegal, as reported by
+        # the server (see ResultInterface.violation); None if unknown or legal.
+        self.legality_violation: dict | None = None
 
     def set_tiramisu_program(self, tiramisu_program: TiramisuProgram) -> None:
         self.tiramisu_program = tiramisu_program
@@ -183,6 +186,7 @@ class Schedule:
         if self.tiramisu_program.server:
             result = self.tiramisu_program.server.run("legality", self)
             self.legality = result.legality
+            self.legality_violation = None if result.legality else result.violation
             if result.legality:
                 if not result.isl_ast:
                     raise RuntimeError(
@@ -225,9 +229,12 @@ class Schedule:
             result = self.tiramisu_program.server.run("legality", self)
             if not result.legality:
                 self.legality = False
-                raise tiramisu_actions.CannotApplyException(
+                self.legality_violation = result.violation
+                exception = tiramisu_actions.CannotApplyException(
                     "Cannot update the loop tree for an illegal schedule prefix."
                 )
+                exception.violation = result.violation
+                raise exception
             self.tree = TiramisuTree.from_isl_ast_string_list(
                 isl_ast_string_list=result.isl_ast.split("\n")
             )

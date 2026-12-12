@@ -89,6 +89,8 @@ class ResultInterface:
         self.additional_info = (
             result_dict["additional_info"] if "additional_info" in result_dict else None
         )
+        # Why the schedule is illegal (a dict, see TiraLibCPP's Result), or None.
+        self.violation: dict | None = result_dict.get("violation")
 
     def __str__(self) -> str:
         """Return a string representation of the object."""
@@ -268,6 +270,7 @@ class FunctionServer:
         result = ResultInterface(output)
         if legality_result is not None:
             result.legality = legality_result.legality
+            result.violation = legality_result.violation
         return result
 
     def get_annotations(self):
