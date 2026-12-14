@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -204,8 +205,13 @@ class FunctionServer:
         max_runs: int | None = None,
         time_budget: float | None = None,
         delete_files: bool = False,
+        verify_output_file: str | None = None,
     ):
-        """Run the server code."""
+        """Run the server code.
+
+        With `verify_output_file` (an absolute path), an execution also runs the
+        program once on deterministic inputs and writes its input/output buffers
+        there as raw doubles before timing it (see the wrapper template)."""
         if not BaseConfig.base_config:
             raise ValueError("BaseConfig not initialized")
         assert operation in [
@@ -255,7 +261,12 @@ class FunctionServer:
         else:
             schedule_str = str(schedule or "")
 
-        command = f'{env_vars} && cd {BaseConfig.base_config.workspace} && MIN_RUNS={min_runs} MAX_RUNS={max_runs if max_runs else "inf"} TIME_BUDGET={time_budget if time_budget else "-1"} ./{self.tiramisu_program.temp_files_identifier}_server {server_operation} "{schedule_str}"'  # noqa: E501
+        verify_env = (
+            f"VERIFY_OUTPUT_FILE={shlex.quote(verify_output_file)} "
+            if verify_output_file and server_operation != "legality"
+            else ""
+        )
+        command = f'{env_vars} && cd {BaseConfig.base_config.workspace} && {verify_env}MIN_RUNS={min_runs} MAX_RUNS={max_runs if max_runs else "inf"} TIME_BUDGET={time_budget if time_budget else "-1"} ./{self.tiramisu_program.temp_files_identifier}_server {server_operation} "{schedule_str}"'  # noqa: E501
 
         # run the command and retrieve the execution status
         try:

@@ -89,6 +89,7 @@ class Schedule:
         max_runs: int | None = None,
         time_budget: float | None = None,
         delete_files: bool = True,
+        verify_output_file: str | None = None,
     ) -> List[float]:
         """
         Applies the schedule to the Tiramisu program and performs a sequence
@@ -116,6 +117,11 @@ class Schedule:
             None, max_run will be set to infinity.
         `delete_files` : bool
             Defines whether to delete the temporary generated files or not.
+        `verify_output_file` : str or None
+            An absolute path. Before the timed runs, the transformed program is
+            run once on deterministic inputs and its input/output buffers are
+            written there, in the order of `IO_buffer_names`, as raw doubles,
+            for comparison with the unoptimized program's. Needs server mode.
         Returns
         -------
         The execution time of the Tiramisu program after applying the schedule.
@@ -144,6 +150,7 @@ class Schedule:
                 max_runs=max_runs,
                 time_budget=time_budget,
                 delete_files=delete_files,
+                verify_output_file=verify_output_file,
             )
             self.legality = result.legality
             if result.legality is False:
@@ -155,6 +162,11 @@ class Schedule:
                 )
 
             return result.exec_times
+
+        if verify_output_file:
+            raise NotImplementedError(
+                "Output verification needs a program initialized in server mode"
+            )
 
         if self.legality is None:
             self.is_legal()

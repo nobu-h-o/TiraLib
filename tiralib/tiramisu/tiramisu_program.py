@@ -49,22 +49,57 @@ class TiramisuProgram:
         self.isl_ast_string: str | None = None
         self.wrapper_obj: bytes | None = None
         self.server: FunctionServer | None = None
+        self._buffer_init_values: list[int] | None = None
+
+    @property
+    def buffer_init_values(self) -> list[int]:
+        """The constant each input/output buffer is filled with before timing.
+        Drawn once per program so every wrapper generated for it agrees."""
+        if getattr(self, "_buffer_init_values", None) is None:
+            self._buffer_init_values = [
+                random.randint(1, 10) for _ in self.IO_buffer_names
+            ]
+        return self._buffer_init_values
 
     @property
     def wrappers(self):
         buffers_init_lines = ""
+        verification_init_lines = ""
+        verification_dump_lines = ""
+        restore_init_lines = ""
         for i, buffer_name in enumerate(self.IO_buffer_names):
+            size = "*".join(self.buffer_sizes[i][::-1])
+            init_value = self.buffer_init_values[i]
             buffers_init_lines += f"""
-    double *c_{buffer_name} = (double*)malloc({"*".join(self.buffer_sizes[i][::-1])}* sizeof(double));
-    parallel_init_buffer(c_{buffer_name}, {"*".join(self.buffer_sizes[i][::-1])}, (double){str(random.randint(1, 10))});
+    double *c_{buffer_name} = (double*)malloc({size}* sizeof(double));
+    parallel_init_buffer(c_{buffer_name}, {size}, (double){init_value});
     Halide::Buffer<double> {buffer_name}(c_{buffer_name}, {",".join(self.buffer_sizes[i][::-1])});
     """  # noqa: E501
+            # A square innermost matrix gets a dominant diagonal, so that
+            # factorizations (cholesky, lu, ...) of it stay well defined.
+            dims = self.buffer_sizes[i]
+            diag = dims[-1] if len(dims) >= 2 and dims[-1] == dims[-2] else "0"
+            verification_init_lines += f"""
+        verification_init_buffer(c_{buffer_name}, {size}, {diag}, {i});"""
+            verification_dump_lines += f"""
+        ok = ok && fwrite(c_{buffer_name}, sizeof(double), {size}, f) == (size_t)({size});"""
+            restore_init_lines += f"""
+        parallel_init_buffer(c_{buffer_name}, {size}, (double){init_value});"""
 
         wrapper_cpp_code = wrapper_cpp_template.replace(
             "$func_id$", self.temp_files_identifier
         ).replace("$func_name$", self.name)
         wrapper_cpp_code = wrapper_cpp_code.replace(
             "$buffers_init$", buffers_init_lines
+        )
+        wrapper_cpp_code = wrapper_cpp_code.replace(
+            "$verification_init$", verification_init_lines
+        )
+        wrapper_cpp_code = wrapper_cpp_code.replace(
+            "$verification_dump$", verification_dump_lines
+        )
+        wrapper_cpp_code = wrapper_cpp_code.replace(
+            "$restore_init$", restore_init_lines
         )
         wrapper_cpp_code = wrapper_cpp_code.replace(
             "$func_params$",
@@ -269,6 +304,30 @@ $buffers_init$
 
     // halide_set_num_threads(48); 
 
+    // Output verification: when VERIFY_OUTPUT_FILE is set, run the function once
+    // on deterministic, varied inputs and write every input/output buffer, in
+    // order, as raw doubles to that file, so the caller can compare it with the
+    // unoptimized program's. The buffers then get their usual constant values
+    // back and timing proceeds as without verification.
+    const char *verify_output_file = std::getenv("VERIFY_OUTPUT_FILE");
+    if (verify_output_file != nullptr && verify_output_file[0] != 0) {
+$verification_init$
+        $func_name$($func_params$);
+        FILE *f = fopen(verify_output_file, "wb");
+        if (f == nullptr) {
+            std::cerr << "Could not open " << verify_output_file << std::endl;
+            return 2;
+        }
+        bool ok = true;
+$verification_dump$
+        ok = (fclose(f) == 0) && ok;
+        if (!ok) {
+            std::cerr << "Could not write " << verify_output_file << std::endl;
+            return 2;
+        }
+$restore_init$
+    }
+
     TuneParams params = get_tune_params();
     setup_signal_handler();
 
@@ -327,6 +386,7 @@ $buffers_init$
     return 0;
 }"""  # noqa: E501
 wrapper_h_template = """#include <tiramisu/utils.h>
+#include <cstdio>
 #include <sys/time.h>
 #include <unistd.h>
 #include <signal.h>
@@ -363,6 +423,22 @@ void *init_part(void *params)
        buffer[k]=val;
    }
    pthread_exit(NULL);
+}
+
+// Fills a buffer with deterministic values in [1, 2) that differ from element to
+// element (a hash of the index and the buffer's position). When diag is
+// non-zero the innermost dimensions form diag x diag matrices, and diag is
+// added to their diagonal to make them diagonally dominant.
+void verification_init_buffer(double* buf, unsigned long long int size, unsigned long long int diag, unsigned long long int seed){
+    for (unsigned long long int k = 0; k < size; k++){
+        unsigned long long int h = (k + 1) * 0x9E3779B97F4A7C15ULL + (seed + 1) * 0xBF58476D1CE4E5B9ULL;
+        h ^= h >> 31;
+        h *= 0x94D049BB133111EBULL;
+        h ^= h >> 29;
+        buf[k] = 1.0 + (double)(h % 1000003ULL) / 1000003.0;
+        if (diag != 0 && (k / diag) % diag == k % diag)
+            buf[k] += (double)diag;
+    }
 }
 
 void parallel_init_buffer(double* buf, unsigned long long int size, double value){
